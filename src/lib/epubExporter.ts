@@ -163,41 +163,73 @@ function toWinAnsiSafe(input: string): string {
     .trim();
 }
 
-interface TextBlock {
-  kind: 'h1' | 'h2' | 'p';
-  text: string;
-}
+type ContentBlock =
+  | { kind: 'h1' | 'h2' | 'p'; text: string }
+  | { kind: 'img'; src: string };
 
-function extractBlocksFromHtml(html: string): TextBlock[] {
+function extractBlocksFromHtml(html: string): ContentBlock[] {
   const parser = new DOMParser();
   const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
   const root = doc.body.firstElementChild;
   if (!root) return [];
 
-  const blocks: TextBlock[] = [];
+  const blocks: ContentBlock[] = [];
   const blockTags = new Set(['H1', 'H2', 'H3', 'H4', 'P', 'LI', 'BLOCKQUOTE', 'PRE']);
+
+  function getImgSrc(el: Element): string | null {
+    return el.getAttribute('src') ?? el.getAttribute('xlink:href') ?? el.getAttribute('href');
+  }
 
   function walk(node: Element) {
     const tag = node.tagName.toUpperCase();
-    if (blockTags.has(tag)) {
-      const text = toWinAnsiSafe(node.textContent ?? '');
-      if (text) {
-        const kind: TextBlock['kind'] =
-          tag === 'H1' ? 'h1' : tag === 'H2' || tag === 'H3' || tag === 'H4' ? 'h2' : 'p';
-        blocks.push({ kind, text: tag === 'LI' ? `* ${text}` : text });
+
+    if (tag === 'IMG' || tag === 'IMAGE') {
+      const src = getImgSrc(node);
+      if (src) blocks.push({ kind: 'img', src });
+      return;
+    }
+
+    if (tag === 'SVG') {
+      const nestedImg = node.querySelector('image');
+      if (nestedImg) {
+        const src = getImgSrc(nestedImg);
+        if (src) blocks.push({ kind: 'img', src });
       }
       return;
     }
 
-    let hasBlockChild = false;
+    if (blockTags.has(tag)) {
+      // Preserve any inline images inside paragraphs/figures in order
+      const inlineImgs = Array.from(node.querySelectorAll('img, image'));
+      const text = toWinAnsiSafe(node.textContent ?? '');
+      if (text) {
+        const kind: 'h1' | 'h2' | 'p' =
+          tag === 'H1' ? 'h1' : tag === 'H2' || tag === 'H3' || tag === 'H4' ? 'h2' : 'p';
+        blocks.push({ kind, text: tag === 'LI' ? `* ${text}` : text });
+      }
+      for (const img of inlineImgs) {
+        const src = getImgSrc(img);
+        if (src) blocks.push({ kind: 'img', src });
+      }
+      return;
+    }
+
+    let hasStructuredChild = false;
     for (const child of Array.from(node.children)) {
-      if (blockTags.has(child.tagName.toUpperCase()) || child.querySelector('p, h1, h2, h3, li')) {
-        hasBlockChild = true;
+      const cTag = child.tagName.toUpperCase();
+      if (
+        blockTags.has(cTag) ||
+        cTag === 'IMG' ||
+        cTag === 'IMAGE' ||
+        cTag === 'SVG' ||
+        child.querySelector('p, h1, h2, h3, li, img, image')
+      ) {
+        hasStructuredChild = true;
         break;
       }
     }
 
-    if (hasBlockChild) {
+    if (hasStructuredChild) {
       for (const child of Array.from(node.children)) {
         walk(child);
       }
@@ -219,6 +251,62 @@ function extractBlocksFromHtml(html: string): TextBlock[] {
   }
 
   return blocks;
+}
+
+async function rasterizeImageUrlToPng(url: string): Promise<Uint8Array | null> {
+  try {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Image load failed'));
+      img.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/png')
+    );
+    if (!blob) return null;
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+async function embedImageFromUrl(pdfDoc: PDFDocument, url: string) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length < 8) return null;
+
+    // JPEG magic bytes: FF D8
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+      return await pdfDoc.embedJpg(bytes);
+    }
+    // PNG magic bytes: 89 50 4E 47
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return await pdfDoc.embedPng(bytes);
+    }
+    // WebP, GIF, SVG, etc. -> convert to PNG via offscreen canvas
+    const pngBytes = await rasterizeImageUrlToPng(url);
+    if (pngBytes) {
+      return await pdfDoc.embedPng(pngBytes);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -298,7 +386,37 @@ export async function exportEpubToVectorPdf(
     let page = addStyledPage();
     let y = pageHeight - marginTop;
 
+    const maxImgHeight = pageHeight - marginTop - marginBottom;
+
     for (const block of blocks) {
+      if (block.kind === 'img') {
+        const embedded = await embedImageFromUrl(pdfDoc, block.src);
+        if (!embedded) continue;
+
+        const scaleFactor = Math.min(
+          1,
+          maxWidth / Math.max(1, embedded.width),
+          maxImgHeight / Math.max(1, embedded.height)
+        );
+        const drawW = embedded.width * scaleFactor;
+        const drawH = embedded.height * scaleFactor;
+
+        if (y - drawH < marginBottom) {
+          page = addStyledPage();
+          y = pageHeight - marginTop;
+        }
+
+        const drawX = marginX + (maxWidth - drawW) / 2;
+        page.drawImage(embedded, {
+          x: drawX,
+          y: y - drawH,
+          width: drawW,
+          height: drawH,
+        });
+        y -= drawH + 14;
+        continue;
+      }
+
       const font = block.kind === 'p' ? serif : serifBold;
       const fontSize = block.kind === 'h1' ? 18 : block.kind === 'h2' ? 14 : 11.5;
       const lineHeight = block.kind === 'h1' ? 24 : block.kind === 'h2' ? 20 : 17.5;
