@@ -62,6 +62,26 @@ function parseXml(text: string): Document {
   return xml;
 }
 
+function guessImageMimeType(path: string): string {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  return 'application/octet-stream';
+}
+
+function readImageHref(el: Element): string | null {
+  return (
+    el.getAttribute('src') ??
+    el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ??
+    el.getAttribute('xlink:href') ??
+    el.getAttribute('href')
+  );
+}
+
 function getElementsByLocalName(root: Document | Element, localName: string): Element[] {
   const all = Array.from(root.getElementsByTagName('*'));
   const target = localName.toLowerCase();
@@ -126,13 +146,13 @@ async function sanitizeChapterHtml(
     }
   }
 
-  // Resolve <img> and SVG <image> sources to local Blob URLs
-  const imageEls = Array.from(body.querySelectorAll('img, image'));
+  // Resolve <img> and SVG <image> sources to local Blob URLs with explicit MIME types
+  const imageEls = Array.from(body.querySelectorAll('*')).filter((el) => {
+    const ln = el.localName.toLowerCase();
+    return ln === 'img' || ln === 'image';
+  });
   for (const img of imageEls) {
-    const srcAttr =
-      img.getAttribute('src') ??
-      img.getAttribute('xlink:href') ??
-      img.getAttribute('href');
+    const srcAttr = readImageHref(img);
     if (!srcAttr || srcAttr.startsWith('data:') || srcAttr.startsWith('http')) continue;
 
     const zipPath = resolveZipPath(chapterDir, srcAttr);
@@ -140,13 +160,15 @@ async function sanitizeChapterHtml(
     if (!blobUrl) {
       const fileObj = findZipFile(zip, zipPath);
       if (fileObj) {
-        const blob = await fileObj.async('blob');
+        const rawBytes = await fileObj.async('uint8array');
+        const mime = guessImageMimeType(zipPath);
+        const blob = new Blob([rawBytes.buffer as ArrayBuffer], { type: mime });
         blobUrl = URL.createObjectURL(blob);
         blobUrlCache.set(zipPath, blobUrl);
       }
     }
     if (blobUrl) {
-      if (img.tagName.toLowerCase() === 'img') {
+      if (img.localName.toLowerCase() === 'img') {
         img.setAttribute('src', blobUrl);
       } else {
         img.setAttribute('href', blobUrl);

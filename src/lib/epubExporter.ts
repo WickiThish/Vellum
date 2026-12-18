@@ -190,10 +190,19 @@ function extractBlocksFromHtml(html: string): ContentBlock[] {
     }
 
     if (tag === 'SVG') {
-      const nestedImg = node.querySelector('image');
-      if (nestedImg) {
-        const src = getImgSrc(nestedImg);
-        if (src) blocks.push({ kind: 'img', src });
+      const nestedImgs = Array.from(node.querySelectorAll('*')).filter(
+        (el) => el.localName.toLowerCase() === 'image'
+      );
+      if (nestedImgs.length > 0) {
+        for (const nestedImg of nestedImgs) {
+          const src = getImgSrc(nestedImg);
+          if (src) blocks.push({ kind: 'img', src });
+        }
+      } else {
+        // Pure vector SVG diagram -> serialize to data URL so canvas can embed it cleanly
+        const svgMarkup = new XMLSerializer().serializeToString(node);
+        const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+        blocks.push({ kind: 'img', src: svgDataUrl });
       }
       return;
     }
@@ -222,7 +231,7 @@ function extractBlocksFromHtml(html: string): ContentBlock[] {
         cTag === 'IMG' ||
         cTag === 'IMAGE' ||
         cTag === 'SVG' ||
-        child.querySelector('p, h1, h2, h3, li, img, image')
+        child.querySelector('p, h1, h2, h3, li, img, image, svg')
       ) {
         hasStructuredChild = true;
         break;
@@ -286,19 +295,30 @@ async function rasterizeImageUrlToPng(url: string): Promise<Uint8Array | null> {
 async function embedImageFromUrl(pdfDoc: PDFDocument, url: string) {
   try {
     const res = await fetch(url);
-    if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length < 8) return null;
+    if (res.ok) {
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length >= 8) {
+        // Try fast direct JPEG / PNG embedding first; if pdf-lib rejects (e.g. CMYK/progressive/interlaced),
+        // fall through to canvas re-encoding below so the image is never silently dropped.
+        try {
+          if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+            return await pdfDoc.embedJpg(bytes);
+          }
+          if (
+            bytes[0] === 0x89 &&
+            bytes[1] === 0x50 &&
+            bytes[2] === 0x4e &&
+            bytes[3] === 0x47
+          ) {
+            return await pdfDoc.embedPng(bytes);
+          }
+        } catch {
+          // Fall through to canvas PNG re-encoding
+        }
+      }
+    }
 
-    // JPEG magic bytes: FF D8
-    if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-      return await pdfDoc.embedJpg(bytes);
-    }
-    // PNG magic bytes: 89 50 4E 47
-    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-      return await pdfDoc.embedPng(bytes);
-    }
-    // WebP, GIF, SVG, etc. -> convert to PNG via offscreen canvas
+    // Universal fallback: decode via browser <img> + <canvas> into standard 8-bit sRGB PNG
     const pngBytes = await rasterizeImageUrlToPng(url);
     if (pngBytes) {
       return await pdfDoc.embedPng(pngBytes);
