@@ -346,6 +346,13 @@ body {
   gap: 0.28rem;
 }
 
+.library-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
 .library-card-title {
   font-size: 0.92rem;
   font-weight: 600;
@@ -353,6 +360,18 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.library-format-badge {
+  flex-shrink: 0;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 0.1rem 0.34rem;
+  border-radius: 4px;
+  background-color: var(--desk);
+  border: 1px solid var(--border);
+  color: var(--muted);
 }
 
 .library-card-meta {
@@ -1011,6 +1030,142 @@ body {
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   user-select: none;
+}
+
+/* ==================== EPUB Reader & TOC ==================== */
+
+.epub-canvas {
+  padding-bottom: 5.5rem;
+}
+
+.epub-sheet {
+  width: 100%;
+  max-width: 780px;
+  min-height: calc(100dvh - 8rem);
+  padding: clamp(1.5rem, 4vw, 3.25rem) clamp(1.25rem, 5vw, 3.75rem);
+  border-radius: 6px;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    0 12px 32px rgba(0, 0, 0, 0.25);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.epub-chapter-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding-bottom: 0.85rem;
+  margin-bottom: 1.5rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  opacity: 0.65;
+}
+
+.epub-chapter-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epub-chapter-count {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.epub-content {
+  font-family: var(--font-serif);
+  line-height: 1.72;
+  overflow-wrap: break-word;
+}
+
+.epub-content h1,
+.epub-content h2,
+.epub-content h3,
+.epub-content h4 {
+  font-family: var(--font-serif);
+  line-height: 1.28;
+  margin-top: 1.6em;
+  margin-bottom: 0.6em;
+}
+
+.epub-content p {
+  margin: 0 0 1em;
+}
+
+.epub-content a {
+  color: var(--epub-link, #8ab4f8);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.epub-content img,
+.epub-content svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 1.25rem auto;
+  border-radius: 4px;
+}
+
+.epub-content blockquote {
+  margin: 1.2em 0;
+  padding-left: 1.1em;
+  border-left: 3px solid color-mix(in srgb, currentColor 28%, transparent);
+  opacity: 0.9;
+}
+
+.toc-modal {
+  max-width: 440px;
+  max-height: 78dvh;
+}
+
+.toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.toc-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.toc-item:hover {
+  background-color: var(--paper);
+}
+
+.toc-item--active {
+  background-color: var(--paper);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.toc-item-num {
+  min-width: 24px;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.toc-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ==================== Export Modal ==================== */

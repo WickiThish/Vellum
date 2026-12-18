@@ -18,6 +18,7 @@ export type ViewMode = 'scroll' | 'paged';
 
 interface ReaderToolbarProps {
   fileName: string;
+  isEpub?: boolean;
   currentPage: number;
   totalPages: number;
   scale: number;
@@ -37,6 +38,7 @@ interface ReaderToolbarProps {
 
 export function ReaderToolbar({
   fileName,
+  isEpub = false,
   currentPage,
   totalPages,
   scale,
@@ -192,20 +194,22 @@ export function ReaderToolbar({
           </button>
         </div>
 
-        <button
-          type="button"
-          className={`icon-btn ${viewMode === 'paged' ? 'icon-btn--active' : ''}`}
-          onClick={onToggleViewMode}
-          title={
-            viewMode === 'paged'
-              ? 'Single-Page Swipe Mode (Click or press V for Continuous Scroll)'
-              : 'Continuous Scroll Mode (Click or press V for Single-Page Swipe)'
-          }
-          aria-pressed={viewMode === 'paged'}
-          aria-label="Toggle single-page swipe mode"
-        >
-          {viewMode === 'paged' ? <BookOpenCheck size={16} /> : <ScrollText size={16} />}
-        </button>
+        {!isEpub && (
+          <button
+            type="button"
+            className={`icon-btn ${viewMode === 'paged' ? 'icon-btn--active' : ''}`}
+            onClick={onToggleViewMode}
+            title={
+              viewMode === 'paged'
+                ? 'Single-Page Swipe Mode (Click or press V for Continuous Scroll)'
+                : 'Continuous Scroll Mode (Click or press V for Single-Page Swipe)'
+            }
+            aria-pressed={viewMode === 'paged'}
+            aria-label="Toggle single-page swipe mode"
+          >
+            {viewMode === 'paged' ? <BookOpenCheck size={16} /> : <ScrollText size={16} />}
+          </button>
+        )}
 
         <button
           type="button"
@@ -293,7 +297,7 @@ export function ReaderToolbar({
         <input
           ref={fileInputRef}
           type="file"
-          accept="application/pdf,.pdf"
+          accept="application/pdf,.pdf,application/epub+zip,.epub"
           className="sr-only"
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -305,15 +309,15 @@ export function ReaderToolbar({
           type="button"
           className="icon-btn"
           onClick={() => fileInputRef.current?.click()}
-          title="Open another PDF"
-          aria-label="Open another PDF"
+          title="Open another PDF or EPUB"
+          aria-label="Open another PDF or EPUB"
         >
           <FolderOpen size={16} />
         </button>
 
         <button type="button" className="btn btn--primary btn--compact" onClick={onOpenExport}>
           <Download size={15} aria-hidden="true" />
-          <span className="export-btn-label">Export PDF</span>
+          <span className="export-btn-label">{isEpub ? 'Export / Convert' : 'Export PDF'}</span>
         </button>
       </div>
     </header>

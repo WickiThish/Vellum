@@ -1,8 +1,11 @@
 import type { PresetId } from './presets';
 
+export type BookFormat = 'pdf' | 'epub';
+
 export interface LibraryBookMeta {
   id: string;
   name: string;
+  format?: BookFormat;
   fileSize: number;
   totalPages: number;
   lastPage: number;
@@ -52,6 +55,7 @@ export async function listLibraryBooks(): Promise<LibraryBookMeta[]> {
         const rows = (req.result as StoredBookRecord[]).map((row) => ({
           id: row.id,
           name: row.name,
+          format: row.format ?? (row.name.toLowerCase().endsWith('.epub') ? 'epub' : 'pdf'),
           fileSize: row.fileSize,
           totalPages: row.totalPages,
           lastPage: row.lastPage,
@@ -84,6 +88,7 @@ export async function getLibraryBook(id: string): Promise<{ meta: LibraryBookMet
           meta: {
             id: rec.id,
             name: rec.name,
+            format: rec.format ?? (rec.name.toLowerCase().endsWith('.epub') ? 'epub' : 'pdf'),
             fileSize: rec.fileSize,
             totalPages: rec.totalPages,
             lastPage: rec.lastPage,

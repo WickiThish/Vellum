@@ -59,14 +59,14 @@ export function LandingView({
             <span>Vellum</span>
           </div>
           <h1 className="landing-title">
-            Read PDFs comfortably for hours,
+            Read PDFs &amp; EPUBs comfortably for hours,
             <br />
             without harsh white glare.
           </h1>
           <p className="landing-subtitle">
-            Transform stark white PDFs into crystal-clear True Dark, anti-halation Soft Graphite,
-            matte E-Ink Grey, Soft Sage, or OLED Black while keeping embedded photos un-inverted
-            and layouts 100% intact. Read live or export a new PDF.
+            Transform stark white PDFs and EPUBs into crystal-clear True Dark, anti-halation Soft
+            Graphite, matte E-Ink Grey, Soft Sage, or OLED Black while keeping embedded photos
+            un-inverted and layouts 100% intact. Read live or export to PDF or EPUB.
           </p>
         </header>
 
@@ -82,7 +82,7 @@ export function LandingView({
           <input
             ref={inputRef}
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,application/epub+zip,.epub"
             className="sr-only"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -96,10 +96,10 @@ export function LandingView({
           </div>
 
           <h2 className="dropzone-heading">
-            {isLoading ? 'Preparing your document…' : 'Drop a PDF here to begin'}
+            {isLoading ? 'Preparing your document…' : 'Drop a PDF or EPUB here to begin'}
           </h2>
           <p className="dropzone-hint">
-            Works with textbooks, research papers, essays, and manuals of any length.
+            Works with textbooks, ebooks, lecture slides, research papers, and manuals of any length.
           </p>
 
           <div className="dropzone-actions">
@@ -110,7 +110,7 @@ export function LandingView({
               onClick={() => inputRef.current?.click()}
             >
               <FileUp size={17} aria-hidden="true" />
-              Choose PDF File
+              Choose PDF / EPUB
             </button>
             <button
               type="button"
@@ -144,7 +144,8 @@ export function LandingView({
             <div className="library-grid">
               {libraryBooks.map((book) => {
                 const bookPreset = PAPER_PRESETS[book.presetId] ?? PAPER_PRESETS['true-dark'];
-                const displayTitle = book.name.replace(/\.pdf$/i, '');
+                const isEpub = book.format === 'epub' || book.name.toLowerCase().endsWith('.epub');
+                const displayTitle = book.name.replace(/\.(pdf|epub)$/i, '');
                 const progressPct = Math.min(
                   100,
                   Math.max(1, Math.round((book.lastPage / Math.max(1, book.totalPages)) * 100))
@@ -167,16 +168,21 @@ export function LandingView({
                         }}
                         aria-hidden="true"
                       >
-                        Aa
+                        {isEpub ? 'EP' : 'Aa'}
                       </span>
 
                       <div className="library-card-body">
-                        <div className="library-card-title" title={book.name}>
-                          {displayTitle}
+                        <div className="library-card-title-row">
+                          <span className="library-card-title" title={book.name}>
+                            {displayTitle}
+                          </span>
+                          <span className="library-format-badge">
+                            {isEpub ? 'EPUB' : 'PDF'}
+                          </span>
                         </div>
                         <div className="library-card-meta">
                           <span>
-                            Page {book.lastPage} of {book.totalPages}
+                            {isEpub ? 'Chapter' : 'Page'} {book.lastPage} of {book.totalPages}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className="library-time">

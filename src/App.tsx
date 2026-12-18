@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Minimize2, ZoomIn, ZoomOut } from 'lucide-react';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
+import { EpubExportModal } from './components/EpubExportModal';
+import { EpubReaderView } from './components/EpubReaderView';
 import { ExportModal } from './components/ExportModal';
 import { LandingView } from './components/LandingView';
 import { PdfPageCanvas } from './components/PdfPageCanvas';
 import { ReaderToolbar, type ViewMode } from './components/ReaderToolbar';
+import { parseEpubBytes, type ParsedEpubBook } from './lib/epubEngine';
 import {
   getLibraryBook,
   listLibraryBooks,
@@ -49,6 +52,7 @@ function computeFitScale(pagePointWidth: number): number {
 export default function App() {
   const [originalPdfDoc, setOriginalPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [vectorPdfDoc, setVectorPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [epubBook, setEpubBook] = useState<ParsedEpubBook | null>(null);
   const originalTaskRef = useRef<PDFDocumentLoadingTask | null>(null);
   const vectorTaskRef = useRef<PDFDocumentLoadingTask | null>(null);
 
@@ -67,15 +71,15 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [libraryBooks, setLibraryBooks] = useState<LibraryBookMeta[]>([]);
 
-  // Avoid overwriting saved lastPage while we're scrolling to the resumed page
   const isResumingRef = useRef<boolean>(false);
-  // Touch swipe tracking for tablet/phone single-page mode
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   const activePdfDoc = settings.showOriginal
     ? originalPdfDoc
     : (vectorPdfDoc ?? originalPdfDoc);
   const usingVectorDoc = !settings.showOriginal && vectorPdfDoc !== null;
+  const hasDocument = Boolean(activePdfDoc || epubBook);
+  const totalSections = epubBook ? epubBook.chapters.length : (activePdfDoc?.numPages ?? 0);
 
   const refreshLibrary = useCallback(async () => {
     const books = await listLibraryBooks();
@@ -92,9 +96,9 @@ export default function App() {
     };
   }, []);
 
-  // Build True Vector recolored PDF in-memory whenever the document or reading settings change
+  // Build True Vector recolored PDF in-memory whenever a PDF document or reading settings change
   useEffect(() => {
-    if (!originalBytes || settings.showOriginal) return;
+    if (!originalBytes || !originalPdfDoc || epubBook || settings.showOriginal) return;
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -116,10 +120,8 @@ export default function App() {
         const prevTask = vectorTaskRef.current;
         vectorTaskRef.current = nextTask;
         setVectorPdfDoc(nextDoc);
-        // Destroy previous vector worker slightly after React swaps to the new doc
         setTimeout(() => prevTask?.destroy().catch(() => {}), 300);
       } catch (err) {
-        // Gracefully fall back to pixel transform on originalPdfDoc if a PDF cannot be vector-rewritten
         console.warn('Vector live recolor fallback:', err);
         if (!cancelled) {
           setVectorPdfDoc(null);
@@ -133,6 +135,8 @@ export default function App() {
     };
   }, [
     originalBytes,
+    originalPdfDoc,
+    epubBook,
     fileName,
     settings.presetId,
     settings.inkSoftness,
@@ -141,9 +145,9 @@ export default function App() {
     settings,
   ]);
 
-  // Re-fit page width smoothly when rotating a tablet or resizing the window
+  // Re-fit PDF page width smoothly when rotating a tablet or resizing the window
   useEffect(() => {
-    if (!originalPdfDoc) return;
+    if (!originalPdfDoc || epubBook) return;
     let timeoutId: number | undefined;
     function onResize() {
       window.clearTimeout(timeoutId);
@@ -158,11 +162,11 @@ export default function App() {
       window.clearTimeout(timeoutId);
       window.removeEventListener('resize', onResize);
     };
-  }, [originalPdfDoc, basePageWidth]);
+  }, [originalPdfDoc, epubBook, basePageWidth]);
 
-  // Ctrl + Mouse Wheel smooth zoom (works in both normal & Full Screen modes)
+  // Ctrl + Mouse Wheel smooth zoom (works in both normal & Full Screen modes for PDF and EPUB)
   useEffect(() => {
-    if (!originalPdfDoc) return;
+    if (!hasDocument) return;
     function onWheel(e: WheelEvent) {
       if (!e.ctrlKey) return;
       e.preventDefault();
@@ -171,7 +175,7 @@ export default function App() {
     }
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => window.removeEventListener('wheel', onWheel);
-  }, [originalPdfDoc]);
+  }, [hasDocument]);
 
   const enterFullscreen = useCallback(() => {
     setFocusMode(true);
@@ -219,23 +223,24 @@ export default function App() {
 
   const goToPage = useCallback(
     (nextPage: number) => {
-      if (!originalPdfDoc) return;
-      const clamped = Math.min(Math.max(1, nextPage), originalPdfDoc.numPages);
+      if (totalSections <= 0) return;
+      const clamped = Math.min(Math.max(1, nextPage), totalSections);
       setCurrentPage(clamped);
       setResumePage(clamped);
       if (activeBookId) {
         updateBookProgress(activeBookId, { lastPage: clamped });
       }
-      if (viewMode === 'scroll') {
+      if (!epubBook && viewMode === 'scroll') {
         scrollToPage(clamped);
       } else {
         window.scrollTo({ top: 0 });
       }
     },
-    [originalPdfDoc, activeBookId, viewMode, scrollToPage]
+    [totalSections, activeBookId, epubBook, viewMode, scrollToPage]
   );
 
   const handleToggleViewMode = useCallback(() => {
+    if (epubBook) return;
     setViewMode((prev) => {
       const next: ViewMode = prev === 'scroll' ? 'paged' : 'scroll';
       if (next === 'scroll') {
@@ -245,7 +250,81 @@ export default function App() {
       }
       return next;
     });
-  }, [currentPage, scrollToPage]);
+  }, [epubBook, currentPage, scrollToPage]);
+
+  const loadEpubBytes = useCallback(
+    async (
+      bytes: Uint8Array,
+      name: string,
+      options?: { bookId?: string; startPage?: number; presetId?: PresetId; saveToLibrary?: boolean }
+    ) => {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const parsed = await parseEpubBytes(bytes, name);
+
+        // Clean up any previously open PDF or EPUB
+        originalTaskRef.current?.destroy().catch(() => {});
+        originalTaskRef.current = null;
+        vectorTaskRef.current?.destroy().catch(() => {});
+        vectorTaskRef.current = null;
+        setOriginalPdfDoc(null);
+        setVectorPdfDoc(null);
+        setEpubBook((prev) => {
+          prev?.dispose();
+          return parsed;
+        });
+
+        const bookId = options?.bookId ?? makeBookId(name, bytes.byteLength);
+        let targetChapter = options?.startPage ?? 1;
+
+        if (options?.saveToLibrary !== false) {
+          try {
+            const saved = await saveBookToLibrary(bytes, {
+              id: bookId,
+              name,
+              format: 'epub',
+              fileSize: bytes.byteLength,
+              totalPages: parsed.chapters.length,
+              lastPage: targetChapter,
+              presetId: options?.presetId ?? settings.presetId,
+            });
+            targetChapter = Math.min(Math.max(1, saved.lastPage), parsed.chapters.length);
+            refreshLibrary();
+          } catch {
+            // Non-fatal if browser storage quota is exceeded
+          }
+        }
+
+        if (options?.presetId) {
+          const validPresetId = resolvePresetId(options.presetId);
+          const p = PAPER_PRESETS[validPresetId];
+          setSettings((prev) => ({
+            ...prev,
+            presetId: validPresetId,
+            grain: p.defaultGrain,
+            inkSoftness: p.defaultSoftness,
+            showOriginal: false,
+          }));
+        }
+
+        setOriginalBytes(bytes.slice());
+        setActiveBookId(bookId);
+        setFileName(name);
+        setScale(1.0);
+        setResumePage(targetChapter);
+        setCurrentPage(targetChapter);
+        setFocusMode(false);
+        window.scrollTo({ top: 0 });
+      } catch (err) {
+        console.error('Error loading EPUB:', err);
+        setError('Could not open that EPUB. Please check that it is a valid, DRM-free EPUB file.');
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [refreshLibrary, settings.presetId]
+  );
 
   const loadPdfBytes = useCallback(
     async (
@@ -265,6 +344,10 @@ export default function App() {
         vectorTaskRef.current?.destroy().catch(() => {});
         vectorTaskRef.current = null;
         setVectorPdfDoc(null);
+        setEpubBook((prev) => {
+          prev?.dispose();
+          return null;
+        });
 
         const firstPage = await doc.getPage(1);
         const firstViewport = firstPage.getViewport({ scale: 1 });
@@ -279,6 +362,7 @@ export default function App() {
             const saved = await saveBookToLibrary(bytes, {
               id: bookId,
               name,
+              format: 'pdf',
               fileSize: bytes.byteLength,
               totalPages: doc.numPages,
               lastPage: targetPage,
@@ -327,14 +411,24 @@ export default function App() {
 
   const handleFileSelected = useCallback(
     async (file: File) => {
-      if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-        setError('Please select a PDF (.pdf) file.');
+      const lower = file.name.toLowerCase();
+      const isEpub = lower.endsWith('.epub') || file.type === 'application/epub+zip';
+      const isPdf = lower.endsWith('.pdf') || file.type === 'application/pdf';
+
+      if (!isPdf && !isEpub) {
+        setError('Please select a PDF (.pdf) or EPUB (.epub) file.');
         return;
       }
+
       const buffer = await file.arrayBuffer();
-      await loadPdfBytes(new Uint8Array(buffer), file.name, { saveToLibrary: true });
+      const bytes = new Uint8Array(buffer);
+      if (isEpub) {
+        await loadEpubBytes(bytes, file.name, { saveToLibrary: true });
+      } else {
+        await loadPdfBytes(bytes, file.name, { saveToLibrary: true });
+      }
     },
-    [loadPdfBytes]
+    [loadEpubBytes, loadPdfBytes]
   );
 
   const handleOpenLibraryBook = useCallback(
@@ -348,14 +442,26 @@ export default function App() {
         refreshLibrary();
         return;
       }
-      await loadPdfBytes(record.bytes, record.meta.name, {
-        bookId: record.meta.id,
-        startPage: record.meta.lastPage,
-        presetId: record.meta.presetId,
-        saveToLibrary: true,
-      });
+
+      const isEpub =
+        record.meta.format === 'epub' || record.meta.name.toLowerCase().endsWith('.epub');
+      if (isEpub) {
+        await loadEpubBytes(record.bytes, record.meta.name, {
+          bookId: record.meta.id,
+          startPage: record.meta.lastPage,
+          presetId: record.meta.presetId,
+          saveToLibrary: true,
+        });
+      } else {
+        await loadPdfBytes(record.bytes, record.meta.name, {
+          bookId: record.meta.id,
+          startPage: record.meta.lastPage,
+          presetId: record.meta.presetId,
+          saveToLibrary: true,
+        });
+      }
     },
-    [loadPdfBytes, refreshLibrary]
+    [loadEpubBytes, loadPdfBytes, refreshLibrary]
   );
 
   const handleRemoveLibraryBook = useCallback(
@@ -381,13 +487,13 @@ export default function App() {
 
   const handlePageVisible = useCallback(
     (pageNum: number) => {
-      if (isResumingRef.current || viewMode === 'paged') return;
+      if (isResumingRef.current || viewMode === 'paged' || epubBook) return;
       setCurrentPage(pageNum);
       if (activeBookId) {
         updateBookProgress(activeBookId, { lastPage: pageNum });
       }
     },
-    [activeBookId, viewMode]
+    [activeBookId, viewMode, epubBook]
   );
 
   const handleSelectPreset = useCallback(
@@ -419,6 +525,10 @@ export default function App() {
     vectorTaskRef.current = null;
     setOriginalPdfDoc(null);
     setVectorPdfDoc(null);
+    setEpubBook((prev) => {
+      prev?.dispose();
+      return null;
+    });
     setOriginalBytes(null);
     setActiveBookId(null);
     setFileName('');
@@ -427,9 +537,9 @@ export default function App() {
     refreshLibrary();
   }, [exitFullscreen, refreshLibrary]);
 
-  // Keyboard shortcuts when reading a PDF
+  // Keyboard shortcuts when reading a PDF or EPUB
   useEffect(() => {
-    if (!originalPdfDoc) return;
+    if (!hasDocument) return;
 
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -453,16 +563,22 @@ export default function App() {
       } else if (e.key.toLowerCase() === 'f') {
         if (focusMode) exitFullscreen();
         else enterFullscreen();
-      } else if (e.key.toLowerCase() === 'v') {
+      } else if (e.key.toLowerCase() === 'v' && !epubBook) {
         handleToggleViewMode();
       } else if (e.key === '+' || e.key === '=') {
         setScale((s) => Math.min(MAX_SCALE, +(s + 0.15).toFixed(2)));
       } else if (e.key === '-') {
         setScale((s) => Math.max(MIN_SCALE, +(s - 0.15).toFixed(2)));
-      } else if (viewMode === 'paged' && (e.key === 'ArrowRight' || e.key === 'PageDown')) {
+      } else if (
+        (epubBook || viewMode === 'paged') &&
+        (e.key === 'ArrowRight' || e.key === 'PageDown')
+      ) {
         e.preventDefault();
         goToPage(currentPage + 1);
-      } else if (viewMode === 'paged' && (e.key === 'ArrowLeft' || e.key === 'PageUp')) {
+      } else if (
+        (epubBook || viewMode === 'paged') &&
+        (e.key === 'ArrowLeft' || e.key === 'PageUp')
+      ) {
         e.preventDefault();
         goToPage(currentPage - 1);
       }
@@ -471,7 +587,8 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    originalPdfDoc,
+    hasDocument,
+    epubBook,
     exportOpen,
     focusMode,
     viewMode,
@@ -499,13 +616,15 @@ export default function App() {
   }, [activePdfDoc, viewMode, currentPage]);
 
   function handleTouchStart(e: React.TouchEvent) {
-    if (viewMode !== 'paged' || e.touches.length !== 1) return;
+    if ((!epubBook && viewMode !== 'paged') || e.touches.length !== 1) return;
     const t = e.touches[0];
     touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
   }
 
   function handleTouchEnd(e: React.TouchEvent) {
-    if (viewMode !== 'paged' || !touchStartRef.current || e.changedTouches.length !== 1) return;
+    if ((!epubBook && viewMode !== 'paged') || !touchStartRef.current || e.changedTouches.length !== 1) {
+      return;
+    }
     const start = touchStartRef.current;
     touchStartRef.current = null;
     const t = e.changedTouches[0];
@@ -523,16 +642,16 @@ export default function App() {
     <div
       className="vellum-app"
       onDragOver={(e) => {
-        if (activePdfDoc) e.preventDefault();
+        if (hasDocument) e.preventDefault();
       }}
       onDrop={(e) => {
-        if (!activePdfDoc) return;
+        if (!hasDocument) return;
         e.preventDefault();
         const file = e.dataTransfer.files?.[0];
         if (file) handleFileSelected(file);
       }}
     >
-      {!activePdfDoc ? (
+      {!hasDocument ? (
         <LandingView
           activePreset={settings.presetId}
           libraryBooks={libraryBooks}
@@ -548,16 +667,17 @@ export default function App() {
         <>
           {!focusMode && (
             <ReaderToolbar
-              fileName={fileName}
+              fileName={epubBook ? epubBook.title : fileName}
+              isEpub={Boolean(epubBook)}
               currentPage={currentPage}
-              totalPages={activePdfDoc.numPages}
+              totalPages={totalSections}
               scale={scale}
               viewMode={viewMode}
               settings={settings}
               onSelectPreset={handleSelectPreset}
               onUpdateSettings={handleUpdateSettings}
               onZoomChange={(next) => setScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, next)))}
-              onFitWidth={() => setScale(computeFitScale(basePageWidth))}
+              onFitWidth={() => setScale(epubBook ? 1.0 : computeFitScale(basePageWidth))}
               onJumpToPage={goToPage}
               onToggleViewMode={handleToggleViewMode}
               onToggleFocus={enterFullscreen}
@@ -581,8 +701,8 @@ export default function App() {
               <button
                 type="button"
                 className="focus-bar-zoom"
-                onClick={() => setScale(computeFitScale(basePageWidth))}
-                title="Reset to Fit Width"
+                onClick={() => setScale(epubBook ? 1.0 : computeFitScale(basePageWidth))}
+                title={epubBook ? 'Reset font size' : 'Reset to Fit Width'}
               >
                 {Math.round(scale * 100)}%
               </button>
@@ -610,61 +730,88 @@ export default function App() {
 
           {settings.showOriginal && !focusMode && (
             <div className="compare-banner" role="status">
-              Viewing <strong>Original White PDF</strong>. Press <kbd>O</kbd> or pick a reading
+              Viewing <strong>Original White Document</strong>. Press <kbd>O</kbd> or pick a reading
               mode to restore comfort view.
             </div>
           )}
 
-          <main
-            className={`reader-canvas ${focusMode ? 'reader-canvas--focus' : ''} ${
-              viewMode === 'paged' ? 'reader-canvas--paged' : ''
-            }`}
-            onTouchStart={handleTouchStart}
-            onTouchEnd={handleTouchEnd}
-          >
-            {pageNumbers.map((pageNum) => (
-              <PdfPageCanvas
-                key={`${activeBookId ?? fileName}-${pageNum}`}
-                pdfDoc={activePdfDoc}
-                pageNumber={pageNum}
-                initialPage={viewMode === 'paged' ? currentPage : resumePage}
-                scale={scale}
-                settings={settings}
-                isVectorRecolored={usingVectorDoc}
-                onVisible={handlePageVisible}
-              />
-            ))}
-          </main>
+          {epubBook ? (
+            <EpubReaderView
+              book={epubBook}
+              currentChapter={currentPage}
+              scale={scale}
+              settings={settings}
+              focusMode={focusMode}
+              onSelectChapter={goToPage}
+              onTouchStart={handleTouchStart}
+              onTouchEnd={handleTouchEnd}
+            />
+          ) : (
+            activePdfDoc && (
+              <>
+                <main
+                  className={`reader-canvas ${focusMode ? 'reader-canvas--focus' : ''} ${
+                    viewMode === 'paged' ? 'reader-canvas--paged' : ''
+                  }`}
+                  onTouchStart={handleTouchStart}
+                  onTouchEnd={handleTouchEnd}
+                >
+                  {pageNumbers.map((pageNum) => (
+                    <PdfPageCanvas
+                      key={`${activeBookId ?? fileName}-${pageNum}`}
+                      pdfDoc={activePdfDoc}
+                      pageNumber={pageNum}
+                      initialPage={viewMode === 'paged' ? currentPage : resumePage}
+                      scale={scale}
+                      settings={settings}
+                      isVectorRecolored={usingVectorDoc}
+                      onVisible={handlePageVisible}
+                    />
+                  ))}
+                </main>
 
-          {viewMode === 'paged' && (
-            <nav className="paged-nav-bar" aria-label="Page navigation">
-              <button
-                type="button"
-                className="paged-nav-btn"
-                disabled={currentPage <= 1}
-                onClick={() => goToPage(currentPage - 1)}
-                aria-label="Previous page"
-              >
-                <ChevronLeft size={18} />
-                <span>Prev</span>
-              </button>
-              <span className="paged-nav-status">
-                Page {currentPage} of {activePdfDoc.numPages}
-              </span>
-              <button
-                type="button"
-                className="paged-nav-btn"
-                disabled={currentPage >= activePdfDoc.numPages}
-                onClick={() => goToPage(currentPage + 1)}
-                aria-label="Next page"
-              >
-                <span>Next</span>
-                <ChevronRight size={18} />
-              </button>
-            </nav>
+                {viewMode === 'paged' && (
+                  <nav className="paged-nav-bar" aria-label="Page navigation">
+                    <button
+                      type="button"
+                      className="paged-nav-btn"
+                      disabled={currentPage <= 1}
+                      onClick={() => goToPage(currentPage - 1)}
+                      aria-label="Previous page"
+                    >
+                      <ChevronLeft size={18} />
+                      <span>Prev</span>
+                    </button>
+                    <span className="paged-nav-status">
+                      Page {currentPage} of {activePdfDoc.numPages}
+                    </span>
+                    <button
+                      type="button"
+                      className="paged-nav-btn"
+                      disabled={currentPage >= activePdfDoc.numPages}
+                      onClick={() => goToPage(currentPage + 1)}
+                      aria-label="Next page"
+                    >
+                      <span>Next</span>
+                      <ChevronRight size={18} />
+                    </button>
+                  </nav>
+                )}
+              </>
+            )
           )}
 
-          {exportOpen && originalPdfDoc && (
+          {exportOpen && epubBook && originalBytes && (
+            <EpubExportModal
+              book={epubBook}
+              originalBytes={originalBytes}
+              fileName={fileName}
+              settings={settings}
+              onClose={() => setExportOpen(false)}
+            />
+          )}
+
+          {exportOpen && originalPdfDoc && !epubBook && (
             <ExportModal
               pdfDoc={originalPdfDoc}
               originalBytes={originalBytes}
